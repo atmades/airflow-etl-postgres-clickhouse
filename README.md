@@ -81,9 +81,10 @@ ORDER BY ds DESC;
 
 ### Example result:
 
-ds         | count
------------+------
-2026-01-07 | 50
+| ds  |    count     |
+| ------------- |:------------:|
+| 2026-01-07      |      50      |
+
 
 
 ### Postgres — mart
@@ -104,7 +105,9 @@ ORDER BY ds DESC;
 
 ### Example result:
 
-2026-01-07 | 5
+| 2026-01-07  |    5     |
+| ------------- |:------------:|
+
 
 ### Running the Project
 ```

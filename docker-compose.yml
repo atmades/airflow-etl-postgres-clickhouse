@@ -1,0 +1,191 @@
+services:
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres-db-volume:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      retries: 10
+    restart: always
+
+  airflow-init:
+    image: apache/airflow:2.8.4
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__API__AUTH_BACKENDS: "airflow.api.auth.backend.basic_auth"
+      AIRFLOW__CORE__FERNET_KEY: "RiyPHy04eM41utyfgrSLnABbvtXcie8wpGZLIxcbCsI="
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./logs:/opt/airflow/logs
+      - ./plugins:/opt/airflow/plugins
+    user: "${AIRFLOW_UID:-50000}:0"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        set -e
+        airflow db migrate
+        airflow users create \
+          --username admin \
+          --password admin \
+          --firstname admin \
+          --lastname admin \
+          --role Admin \
+          --email admin@example.com || true
+    restart: "no"
+
+  airflow-bootstrap:
+    image: apache/airflow:2.8.4
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__API__AUTH_BACKENDS: "airflow.api.auth.backend.basic_auth"
+      AIRFLOW__CORE__FERNET_KEY: "RiyPHy04eM41utyfgrSLnABbvtXcie8wpGZLIxcbCsI="
+    user: "${AIRFLOW_UID:-50000}:0"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - |
+        set -e
+
+        echo "=== Bootstrap Airflow Connections ==="
+
+        airflow connections delete minio_s3 || true
+        airflow connections add minio_s3 \
+          --conn-type aws \
+          --conn-login minio \
+          --conn-password minio12345 \
+          --conn-extra '{"endpoint_url":"http://minio:9000","region_name":"us-east-1"}'
+
+        airflow connections delete dwh_postgres || true
+        airflow connections add dwh_postgres \
+          --conn-type postgres \
+          --conn-host warehouse-postgres \
+          --conn-port 5432 \
+          --conn-schema dwh \
+          --conn-login dwh \
+          --conn-password dwh
+
+        airflow connections delete clickhouse_http || true
+        airflow connections add clickhouse_http \
+          --conn-type http \
+          --conn-schema http \
+          --conn-host clickhouse \
+          --conn-port 8123 \
+          --conn-login airflow \
+          --conn-password airflow \
+          --conn-extra '{"database":"dwh"}'
+
+        echo "=== Done ==="
+    restart: "no"
+
+
+
+
+  airflow-webserver:
+    image: apache/airflow:2.8.4
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__API__AUTH_BACKENDS: "airflow.api.auth.backend.basic_auth"
+      AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"
+      AIRFLOW__CORE__FERNET_KEY: "RiyPHy04eM41utyfgrSLnABbvtXcie8wpGZLIxcbCsI="
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./logs:/opt/airflow/logs
+      - ./plugins:/opt/airflow/plugins
+    user: "${AIRFLOW_UID:-50000}:0"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8081:8080"
+    command: webserver
+    restart: always
+
+  airflow-scheduler:
+    image: apache/airflow:2.8.4
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__API__AUTH_BACKENDS: "airflow.api.auth.backend.basic_auth"
+      AIRFLOW__CORE__FERNET_KEY: "RiyPHy04eM41utyfgrSLnABbvtXcie8wpGZLIxcbCsI="
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./logs:/opt/airflow/logs
+      - ./plugins:/opt/airflow/plugins
+    user: "${AIRFLOW_UID:-50000}:0"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: scheduler
+    restart: always
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9011"
+    environment:
+      MINIO_ROOT_USER: minio
+      MINIO_ROOT_PASSWORD: minio12345
+    ports:
+      - "9010:9000"   # S3 API
+      - "9011:9011"   # Web console
+    volumes:
+      - minio-data:/data
+    restart: always
+
+  warehouse-postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: dwh
+      POSTGRES_PASSWORD: dwh
+      POSTGRES_DB: dwh
+    ports:
+      - "55432:5432"   # ← внешний порт 55432, внутренний 5432
+    volumes:
+      - warehouse-db-volume:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD", "pg_isready", "-U", "dwh" ]
+      interval: 5s
+      retries: 10
+    restart: always
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.12
+    environment:
+      CLICKHOUSE_DB: dwh
+      CLICKHOUSE_USER: airflow
+      CLICKHOUSE_PASSWORD: airflow
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "58123:8123"
+      - "59000:9000"
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    restart: always
+
+volumes:
+  postgres-db-volume:
+  minio-data:
+  warehouse-db-volume:
+  clickhouse-data:
